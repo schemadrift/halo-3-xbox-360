@@ -1,0 +1,12 @@
+# Build from Fedora's packaged crates (dnf install rust-*-devel), offline.
+[source.crates-io]
+replace-with = "system"
+
+[source.system]
+directory = "/usr/share/cargo/registry"
+
+[net]
+offline = true
+
+[build]
+target-dir = "../../../local/cargo-target/lift-rs"

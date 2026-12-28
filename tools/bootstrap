@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# tools/bootstrap: make a fresh clone ready to build and judge (docs/BOOTSTRAP.md).
+#
+# Checks for the proprietary inputs (retail image, XDK compilers, Windows runner), then:
+#   1. tools/judge-inputs restore      copy committed judge inputs into local/
+#   2. tools/install-tool TOOL         build every judge binary from HEAD's commit
+#   3. local/wpl/fastlink              derive local/xdk-fastlink from XDK 6130
+#   4. tools/judge-inputs provenance   verify clean provenance
+#
+# usage: tools/bootstrap [--check]     --check: only report what is missing, change nothing
+set -euo pipefail
+R=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$R"
+check_only=
+for a in "$@"; do
+  case "$a" in
+    --check) check_only=1;;
+    *) sed -n '2,10p' "$0"; exit 2;;
+  esac
+done
+
+missing=0
+need() { [ -e "$1" ] || { echo "bootstrap: missing $1 ($2)"; missing=1; }; }
+need local/reference/default.pe "the retail image as a PE; docs/BOOTSTRAP.md section 1"
+while IFS=$'\t' read -r label path; do
+  need "$path" "compiler $label named in bfb.json"
+done < <(jq -r '.compilers | to_entries[] | [.key, .value] | @tsv' bfb.json)
+need local/xdk/XDK/bin/win32/link.exe "XDK 6130 linker"
+need local/xdk/XDK/include/xbox "XDK 6130 headers"
+need local/xdk/XDK/lib/xbox "XDK 6130 libraries"
+if ! command -v wibo >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/wibo" ] && ! command -v wine >/dev/null 2>&1; then
+  echo "bootstrap: no wibo and no wine on PATH (one of them runs the Windows toolchain)"; missing=1
+fi
+for t in git jq cargo odin; do
+  command -v "$t" >/dev/null 2>&1 || { echo "bootstrap: $t is not on PATH"; missing=1; }
+done
+if ! systemctl --user show halo.slice -p MemoryMax >/dev/null 2>&1; then
+  echo "bootstrap: no systemd user slice halo.slice (tools/capped.sh runs every build in it; docs/BOOTSTRAP.md section 2)"; missing=1
+fi
+[ "$missing" = 0 ] || { echo "bootstrap: supply the items above, then run it again"; exit 2; }
+[ -z "$check_only" ] || { echo "bootstrap: nothing missing"; exit 0; }
+
+echo "== project-made inputs"
+tools/judge-inputs restore
+echo "== judge tools, from $(git rev-parse --short HEAD)"
+for t in wpl ltcg debugnames-rs imagejudge coffsizes fastlink; do
+  tools/install-tool "$t" 2>/dev/null | tail -1
+done
+echo "== patched linker"
+local/wpl/fastlink
+echo "== provenance"
+tools/judge-inputs provenance | jq '{clean, problems}'
+tools/judge-inputs provenance | jq -e '.clean' >/dev/null
+echo "bootstrap: ready. tools/judge.sh judges HEAD (about 3 minutes)"

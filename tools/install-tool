@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# tools/install-tool: build a judge tool from a committed revision (a clean `git archive`, never the working tree),
+# install it, and record where it came from, so a verdict's binaries can be traced to source.
+#
+# usage: tools/install-tool TOOL [--rev REV] [--out FILE]
+#   TOOL   wpl | ltcg | fastlink | debugnames-rs | imagejudge | coffsizes
+#   --rev  revision to build (default HEAD); the working tree is never read
+#   --out  build and copy to FILE only: no install, no record (A/B tests, reproducibility checks)
+#
+# Installing: the previous binary is kept as <dest>.prev-<UTC>-install-tool, the new one is moved into place
+# atomically, and one row goes to local/tool-provenance.tsv (installed_utc, dest, sha256, commit, tool). For wpl a
+# line is also appended to local/wpl/VERSION-image. tools/judge-inputs provenance looks binaries up in that table.
+# A judge running during an install sees its inputs change and exits 2 (judge.sh hashes them before and after).
+set -euo pipefail
+R=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$R"
+die() { echo "install-tool: $*" >&2; exit 2; }
+MANIFEST=local/tool-provenance.tsv
+
+tool=${1:-}; [ -n "$tool" ] && [[ "$tool" != -* ]] || { sed -n '2,15p' "$0"; exit 2; }
+shift; rev=HEAD; out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rev) rev=${2:?--rev needs a revision}; shift 2;;
+    --out) out=${2:?--out needs a file}; shift 2;;
+    *) die "unknown argument $1";;
+  esac
+done
+commit=$(git rev-parse --verify --quiet "$rev^{commit}") || die "not a commit: $rev"
+
+case "$tool" in
+  wpl)           src=tools/rust/lift-rs;       dest=local/wpl/wpl-image;  kind=cargo; bin=wpl;;
+  ltcg)          src=tools/rust/lift-rs;       dest=local/wpl/ltcg;       kind=cargo; bin=ltcg;;
+  fastlink)      src=tools/rust/lift-rs;       dest=local/wpl/fastlink;   kind=cargo; bin=fastlink;;
+  debugnames-rs) src=tools/rust/debugnames-rs; dest=tools/rust/debugnames-rs/target/release/debugnames-rs; kind=cargo; bin=debugnames-rs;;
+  *)             src=tools/odin;               dest=local/odin-bin/$tool; kind=odin;  bin=$tool
+                 git cat-file -e "$commit:tools/odin/$tool" 2>/dev/null || die "no tools/odin/$tool in $commit";;
+esac
+
+mkdir -p local/tool-build
+# a fixed directory per tool and commit: compilers embed source paths, so a random one makes every build differ
+W="$R/local/tool-build/$tool-$commit"
+exec 9> "$W.lock"; flock 9
+rm -rf "$W"; mkdir -p "$W"
+trap 'rm -rf "$W" "$W.lock"' EXIT
+git archive "$commit" "$src" | tar -x -C "$W"
+echo "install-tool: building $tool from ${commit:0:12} (clean archive in $W)" >&2
+case "$kind" in
+  cargo)
+    # a target directory of its own: never shares artifacts with working-tree builds
+    target="$R/local/cargo-target/clean-$(basename "$src")"
+    ( cd "$W/$src" && CARGO_TARGET_DIR="$target" cargo build --release --locked --bin "$bin" ) >&2
+    built="$target/release/$bin";;
+  odin)
+    built="$W/$tool.bin"
+    ( cd "$W" && odin build "tools/odin/$tool" -out:"$built" -o:speed ) >&2;;
+esac
+[ -x "$built" ] || die "build made no $built"
+sha=$(sha256sum < "$built" | cut -c1-64)
+
+if [ -n "$out" ]; then
+  install -m 0755 "$built" "$out"
+  echo "install-tool: $tool from ${commit:0:12}: $out (sha256 $sha); not installed, not recorded"
+  exit 0
+fi
+
+utc=$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$(dirname "$dest")"
+if [ -e "$dest" ]; then
+  old=$(sha256sum < "$dest" | cut -c1-64)
+  [ "$old" = "$sha" ] && echo "install-tool: $dest already is this build" >&2 || cp -p "$dest" "$dest.prev-$utc-install-tool"
+fi
+install -m 0755 "$built" "$dest.new.$$" && mv -f "$dest.new.$$" "$dest"
+[ -s "$MANIFEST" ] || printf 'installed_utc\tdest\tsha256\tcommit\ttool\n' > "$MANIFEST"
+printf '%s\t%s\t%s\t%s\t%s\n' "$utc" "$dest" "$sha" "$commit" "$tool" >> "$MANIFEST"
+[ "$tool" = wpl ] && printf '%s  %s\nwpl-image: built by tools/install-tool from %s (clean git archive); installed %s\n\n' \
+  "$sha" "$dest" "$commit" "$utc" >> local/wpl/VERSION-image
+echo "install-tool: installed $dest (sha256 $sha) from $commit; recorded in $MANIFEST"

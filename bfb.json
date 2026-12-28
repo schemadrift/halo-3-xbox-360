@@ -1,0 +1,137 @@
+{
+ "binary": "local/reference/default.pe",
+ "compilers": {
+  "xdk6130": "local/xdk/XDK/bin/win32/cl.exe",
+  "xdk6021": "local/xdk-6021/XDK/bin/win32/cl.exe",
+  "xdk3424": "local/xdk-3424/XDK/bin/win32/cl.exe",
+  "xdk4314": "local/xdk-4314/XDK/bin/win32/cl.exe",
+  "xdk5632": "local/xdk-5632/XDK/bin/win32/cl.exe",
+  "xdk1640": "local/xdk-1640/XDK/bin/win32/cl.exe",
+  "xdk2638": "local/xdk-2638/XDK/bin/win32/cl.exe",
+  "xdk2110": "local/xdk-2110/XDK/bin/win32/cl.exe"
+ },
+ "wineprefix": "local/wine",
+ "base_flags": [
+  "/nologo",
+  "/c",
+  "/Gy",
+  "/X",
+  "/D_XBOX",
+  "/DNDEBUG"
+ ],
+ "flag_sets": [
+  [
+   "/O1",
+   "/Oc"
+  ],
+  [
+   "/O2",
+   "/Oc"
+  ],
+  [
+   "/Ox",
+   "/Oc"
+  ],
+  [
+   "/O1",
+   "/J",
+   "/Oc"
+  ],
+  [
+   "/O2",
+   "/J",
+   "/Oc"
+  ]
+ ],
+ "include": [
+  "local/xdk/XDK/include/xbox",
+  "local/test/stub",
+  "include"
+ ],
+ "names": "local/bfb/names.json",
+ "extents": "local/bfb/extents.json",
+ "records": "metadata/matching/records.jsonl",
+ "work": "local/bfb/auto",
+ "origins": {
+  "middleware:havok": {
+   "ranges": [
+    "0x609d88-0x6bc700",
+    "0x6ffe08-0x7075b0",
+    "0x70b258-0x70b4a0",
+    "0x70b5b8-0x70b614"
+   ],
+   "evidence": "Havok is the only code built with RTTI: the methods of its 183 vtables and the functions that store them lie in 0x609d88-0x6bc700 (after the XDK's XG_D3DXTex codecs and XNet stubs, before CArgumentList) and 0x6ffe08-0x7075b0 (after the Rockall heap, before the global constructors); 0x70b258-0x70b4a0 and 0x70b5b8-0x70b614 are its class registrations among the global constructors. None of these functions uses the game's thread-local slots (18-32% of game functions do). Widened on 2026-09-30 from 0x655000-0x6bc000 (first found by the hkMopp strings and the hkDisplayPlane vtable), after the binary-first pilot matched 0x629798 (hkMultiRayConvexAgent::processCollision) below it."
+  },
+  "library:rockall": {
+   "ranges": [
+    "0x6f57f8-0x6ffe00"
+   ],
+   "evidence": "Microsoft's Rockall heap allocator: 214 functions between the XDK's DuplicateHandle and Havok's second block that reference its own messages (\"Heap constructor failed in ROCKALL_FRONT_END\", cache, chunk and page size checks, semaphore waits); libscan names none of them, none uses the game's thread-local slots, and the game calls it through 4 entry points (2026-09-30)."
+  },
+  "middleware:bink": {
+   "ranges": [
+    "0x70e600-0x71ee9c"
+   ],
+   "evidence": "RAD's Bink video codec: the image's BINK code section (with BINKDATA and BINKBSS), 117 functions whose strings are Bink's own (\"Error reading Bink header\", \"You are passing a write combined memory address to Bink!\", BinkTextures.cpp); five game functions call into it. quality.py already measured .text only; this gives the facts database and the dashboard the same view (2026-09-30)."
+  },
+  "library:zlib": {
+   "ranges": [
+    "0x3975b8-0x39d5f8",
+    "0x5d45f8-0x5d4740",
+    "0x5d99c0-0x5db914",
+    "0x5ea710-0x5ecfe0",
+    "0x5ef8e8-0x5f0c1c"
+   ],
+   "evidence": "The game's own copy of zlib 1.1.4 (\"deflate 1.1.4 Copyright 1995-2002 Jean-loup Gailly\", \"inflate 1.1.4 Copyright 1995-2002 Mark Adler\"), compress.c through inffast.c, with its tables at 0x82027618-0x82028040 its tree descriptors and error messages at 0x8273bb00-0x8273bb64: trees.c send_tree, send_all_trees, pqdownheap, gen_bitlen, scan_tree, build_tree, bi_flush and bi_windup compile byte-exact from zlib 1.1.4's own sources, and the function sizes of deflate.c, inflate.c and inftrees.c match a plain /TC /O2 compile of them. The game changed its entry points: compress2 and uncompress take the caller's stream or opaque and allocate through the game's own functions, and deflateInit2_ and inflateInit2_ have no version check and use zlib's default method, memory level, strategy and window. libscan named three of its functions (bi_flush, bi_windup, flush_pending) after D3DX's copy, whose own bi_flush, bi_windup and flush_pending the linker folded into these. The other four ranges are the XDK's D3DX library's copy of zlib 1.1.4, compiled as C++ at /O1 in namespace D3DX (libscan names it ?name@D3DX@@): crc32.c, deflate.c with inflate.c, adler32.c through infblock.c, and infcodes.c through inffast.c, with its tables in .rdata at 0x82010680 (configuration_table) and 0x82010e20-0x82012c88. Its functions compile byte-exact from zlib 1.1.4's own sources, except that D3DX made the fixed inflate tables const and allocates through XMemAlloc and XMemFree (2026-09-30)."
+  },
+  "library:libjpeg": {
+   "ranges": [
+    "0x5ca688-0x5ce84c",
+    "0x5d4740-0x5d8124",
+    "0x5dd448-0x5ea710",
+    "0x5ecfe0-0x5ef8e4"
+   ],
+   "evidence": "The Independent JPEG Group's libjpeg 6b as the XDK's D3DX library embeds it, compiled as C++ in namespace D3DX (libscan names its functions ?name@D3DX@@ after the D3DX library, with jpeg_decompress_struct and jpeg_compress_struct parameters): its objects lie between D3DX's libpng objects, its DXT codecs and its zlib copy. JPEG_LIB_VERSION is 62, and most of its functions compile byte-exact from IJG 6b's own files once D3DX's configuration is applied: an int boolean, short MULTIPLIER and DCTELEM, NO_GETENV, one more word in jpeg_decompress_struct (after output_scanline) and two more booleans in jpeg_compress_struct (after write_Adobe_marker), and no color quantization (neither QUANT_1PASS_SUPPORTED nor QUANT_2PASS_SUPPORTED: master_selection raises JERR_NOT_COMPILED for both). D3DX's library was compiled for link-time code generation: jpeg_default_colorspace inlines jpeg_set_colorspace at four of its five calls and start_pass_coef keeps r3 and r4 across start_iMCU_row, which match only as LTCG components. D3DX changed a few of its functions (jinit_color_deconverter's CMYK output, the *_orig upsamplers and downsamplers, bgr_* color converters). 0x5b4ff8 (output_message, folded with D3DXTex's d3dx_jpeg_output_message) is D3DX's own code (2026-09-30)."
+  },
+  "library:libpng": {
+   "ranges": [
+    "0x5ca2a0-0x5ca688",
+    "0x5ce850-0x5d2364",
+    "0x5d44b0-0x5d45d4",
+    "0x5d8128-0x5d99bc",
+    "0x5db918-0x5dd448"
+   ],
+   "evidence": "libpng 1.0.x (1.0.5 to 1.0.12) as the XDK's D3DX library embeds it, compiled as C++ at /O2 /Os in namespace D3DX (libscan names its functions ?png_*@D3DX@@): its objects lie among D3DX's libjpeg, zlib and DXT objects. Under the configuration read off the image (read transforms but no write transforms: \"PNG_WRITE_SWAP_SUPPORTED is not defined.\" and its neighbours are there, the INVERT and PACKSWAP ones are not; only the IHDR, PLTE, gAMA, sRGB and tRNS chunks; no stdio, user memory, user limits, free_me or error numbers) libpng 1.0.12's own png_struct and png_info are exactly retail's 1696 and 64 bytes, and most of its functions compile byte-exact from libpng 1.0.8's sources and its chunk handlers from 1.0.5's; its pngread.c is a 1.0.5 one (its \"1.0.5\" version string, 1.0.5's chunk order in png_read_info and png_read_row filtering every row) with 1.0.16's png_get_uint_31. Compiled for link-time code generation, its local interlace arrays and chunk names are namespace-scope constants that the code generator laid out together and reaches from one base register (png_read_start_row, png_read_finish_row, png_write_finish_row, png_do_write_interlace and png_write_IHDR match as LTCG components). D3DX patched the copy: a few functions match only 1.0.9 or 1.2.x texts, and others are its own changes (allocation through XMemAlloc and XMemFree, png_write_sig's global signature, png_set_IHDR's image size limit, png_handle_tRNS's palette length check, png_write_IHDR's row size with a parenthesis moved, png_write_finish_row's flush loop) (2026-09-30)."
+  }
+ },
+ "uncompiled": {
+  "asm": {
+   "rvas": [
+    "0x58def0",
+    "0x58e060",
+    "0x58e090",
+    "0x58e5c0",
+    "0x58f280",
+    "0x593b00",
+    "0x593b30",
+    "0x593b40",
+    "0x593b64",
+    "0x593b84",
+    "0x593b94",
+    "0x59c180",
+    "0x59c2a0",
+    "0x59f9e0",
+    "0x5a1010",
+    "0x5a10d0",
+    "0x5a13f4",
+    "0x5a18c0",
+    "0x5a1c50",
+    "0x5a2180",
+    "0x6f3680",
+    "0x6f36b0",
+    "0x6f3af0"
+   ],
+   "evidence": "Approved PROPOSALS.md P2/P8: XDK assembly uses FPSCR red-zone sequences, saves below SP without a frame, CTR loops and static branch hints, CR0/CR1 compares, LR/CR as data, or lwsync in reservation windows. Includes the already-attempted __u64tod; 22 live target rows plus this candidate."
+  }
+ }
+}

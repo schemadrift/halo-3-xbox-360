@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# tools/judge-inputs: keep the judge's project-made inputs (files we generate or curate, as opposed to the proprietary
+# toolchain and retail binaries) committed, and record whether a verdict could be re-run from git.
+#
+# The judge reads these from local/ (ignored by git). Their committed copies live in metadata/judge-inputs/:
+#   local/debugnames/retail-names.tsv  -> metadata/judge-inputs/retail-names.tsv  (retail function symbol table)
+#   local/bfb/names.json               -> metadata/judge-inputs/names.json        (Byte-for-Byte export: symbol -> RVA)
+#   local/bfb/imports.json             -> metadata/judge-inputs/imports.json      (retail import slots and stubs)
+#   local/bfb/extents.json             -> metadata/judge-inputs/extents.json      (Byte-for-Byte export: RVA -> size)
+#   local/bfb/auto/prelude/ghidra.h    -> metadata/judge-inputs/ghidra.h          (Byte-for-Byte's prelude header)
+# local/ stays the copy the tools read; metadata/judge-inputs/ is the history. See docs/BOOTSTRAP.md.
+#
+# usage: tools/judge-inputs status            each input: same | DIFFERS | NOT COMMITTED (against the working tree)
+#        tools/judge-inputs sync              copy local/ -> metadata/judge-inputs/ (then commit them)
+#        tools/judge-inputs restore           copy metadata/judge-inputs/ -> local/ (a fresh machine; refuses to overwrite)
+#        tools/judge-inputs provenance [REV]  JSON for judge.json: inputs committed in REV (default HEAD)? the judge's
+#                                             scripts clean? each binary built from a recorded commit (install-tool)?
+# Exit 0, or 2 on a usage or I/O error. `provenance` never fails on a dirty state; it reports it ("clean": false).
+set -euo pipefail
+R=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$R"
+die() { echo "judge-inputs: $*" >&2; exit 2; }
+
+# name <TAB> local path; the committed copy is metadata/judge-inputs/<name>
+INPUTS=$'retail-names.tsv\tlocal/debugnames/retail-names.tsv
+names.json\tlocal/bfb/names.json
+imports.json\tlocal/bfb/imports.json
+extents.json\tlocal/bfb/extents.json
+ghidra.h\tlocal/bfb/auto/prelude/ghidra.h'
+DEST=metadata/judge-inputs
+
+# Scripts the judge runs from the working tree (image-build.sh runs from the judged commit, so it is not listed)
+TOOL_PATHS=(tools/judge.sh tools/judge-inputs tools/capped.sh)
+# Binaries the judge runs (the same defaults and overrides as judge.sh): name <TAB> path. Each must appear in
+# local/tool-provenance.tsv, written by tools/install-tool when it builds the binary from a clean commit.
+BINARIES=$'wpl-image\t'"${JUDGE_WPL:-local/wpl/wpl-image}"$'
+ltcg\t'"${JUDGE_LTCG:-local/wpl/ltcg}"$'
+imagejudge\t'"${IMAGEJUDGE_BIN:-local/odin-bin/imagejudge}"$'
+coffsizes\tlocal/odin-bin/coffsizes
+debugnames-rs\ttools/rust/debugnames-rs/target/release/debugnames-rs'
+MANIFEST=local/tool-provenance.tsv
+
+sha() { sha256sum < "$1" | cut -c1-64; }
+
+case "${1:-}" in
+  status)
+    while IFS=$'\t' read -r name src; do
+      if [ ! -e "$src" ]; then printf '%-18s MISSING LOCALLY (%s)\n' "$name" "$src"
+      elif [ ! -e "$DEST/$name" ]; then printf '%-18s NOT COMMITTED (tools/judge-inputs sync)\n' "$name"
+      elif cmp -s "$src" "$DEST/$name"; then printf '%-18s same\n' "$name"
+      else printf '%-18s DIFFERS (%s changed since the last sync)\n' "$name" "$src"
+      fi
+    done <<< "$INPUTS";;
+  sync)
+    mkdir -p "$DEST"
+    while IFS=$'\t' read -r name src; do
+      [ -e "$src" ] || die "missing $src"
+      if cmp -s "$src" "$DEST/$name" 2>/dev/null; then echo "$name: unchanged"
+      else install -m 0644 "$src" "$DEST/$name"; echo "$name: copied from $src"
+      fi
+    done <<< "$INPUTS"
+    echo "judge-inputs: now commit $DEST/";;
+  restore)
+    while IFS=$'\t' read -r name src; do
+      [ -e "$DEST/$name" ] || die "no $DEST/$name in the working tree"
+      if [ -e "$src" ]; then
+        cmp -s "$src" "$DEST/$name" && { echo "$name: already in place"; continue; }
+        die "$src exists and differs from $DEST/$name (move it aside first)"
+      fi
+      mkdir -p "$(dirname "$src")"; install -m 0644 "$DEST/$name" "$src"; echo "$name: restored to $src"
+    done <<< "$INPUTS";;
+  provenance)
+    rev=${2:-HEAD}
+    commit=$(git rev-parse --verify --quiet "$rev^{commit}") || die "not a commit: $rev"
+    problems=(); inputs_json='{}'
+    while IFS=$'\t' read -r name src; do
+      lh=missing; [ -e "$src" ] && lh=$(sha "$src")
+      ch=$(git cat-file -e "$commit:$DEST/$name" 2>/dev/null && git show "$commit:$DEST/$name" | sha256sum | cut -c1-64 || echo missing)
+      if [ "$ch" = missing ]; then problems+=("$name not committed in $DEST/")
+      elif [ "$lh" != "$ch" ]; then problems+=("$src differs from the commit's $DEST/$name")
+      fi
+      inputs_json=$(jq -c --arg n "$name" --arg src "$src" --arg lh "$lh" --arg ch "$ch" \
+        '. + {($n): {local: $src, local_sha256: $lh, committed_sha256: $ch, in_commit: ($lh == $ch)}}' <<< "$inputs_json")
+    done <<< "$INPUTS"
+    head=$(git rev-parse HEAD)
+    mapfile -t dirty < <(git --no-optional-locks status --porcelain --untracked-files=all -- "${TOOL_PATHS[@]}" | cut -c4-)
+    diff_sha=null
+    if [ ${#dirty[@]} -gt 0 ]; then
+      problems+=("uncommitted tool sources: ${dirty[*]}")
+      diff_sha=$({ git --no-optional-locks diff HEAD -- "${TOOL_PATHS[@]}"
+                   git ls-files --others --exclude-standard -z -- "${TOOL_PATHS[@]}" | xargs -0 -r cat; } | sha256sum | cut -c1-64)
+      diff_sha="\"$diff_sha\""
+    fi
+    dirty_json=$(printf '%s\n' "${dirty[@]+"${dirty[@]}"}" | jq -R . | jq -sc 'map(select(length > 0))')
+    bins_json='{}'
+    while IFS=$'\t' read -r name path; do
+      bh=missing; [ -e "$path" ] && bh=$(sha "$path")
+      from=$([ -s "$MANIFEST" ] && awk -F'\t' -v h="$bh" 'NR > 1 && $3 == h { c = $4 } END { print c }' "$MANIFEST" || true)
+      [ -n "$from" ] || problems+=("$name ($path) has no recorded clean build (tools/install-tool)")
+      bins_json=$(jq -c --arg n "$name" --arg p "$path" --arg h "$bh" --arg c "$from" \
+        '. + {($n): {path: $p, sha256: $h, built_from: (if $c == "" then null else $c end)}}' <<< "$bins_json")
+    done <<< "$BINARIES"
+    jq -n --arg head "$head" --argjson diff "$diff_sha" --argjson inputs "$inputs_json" --argjson dirty "$dirty_json" \
+      --argjson bins "$bins_json" \
+      '{clean: ($ARGS.positional | length == 0), problems: $ARGS.positional,
+        tools: {worktree_head: $head, dirty: $dirty, diff_sha256: $diff, binaries: $bins}, inputs: $inputs}' \
+      --args "${problems[@]+"${problems[@]}"}";;
+  -h|--help|"") sed -n '2,20p' "$0";;
+  *) die "unknown command $1 (status | sync | restore | provenance [REV])";;
+esac

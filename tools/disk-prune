@@ -1,0 +1,30 @@
+#!/bin/bash
+# disk-prune [--wait]: archive and slim old judge runs under local/judge/ and prune stale objects in local/ltcg-cache-v3/.
+# tools/judge.sh runs this detached on every invocation; a lock prevents overlapping runs.
+set -u
+R=$(cd "$(dirname "$0")/.." && pwd -P)
+J=$R/local/judge; A=$R/local/judge-archive; C=$R/local/ltcg-cache-v3
+# do not hold the caller's lock files open while this runs in the background
+for fd in $(ls /proc/$$/fd 2>/dev/null); do [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-"; done
+mkdir -p "$A"
+exec 9>"$R/local/disk-prune.lock"
+if [ "${1:-}" = --wait ]; then flock 9; else flock -n 9 || exit 0; fi
+
+keep=$(mktemp "$R/local/disk-prune-keep-XXXXXX")
+awk -F'\t' 'NR>1 && $5 != "-" && $5 != "" {print $5}' "$R/metadata/matching/units.tsv" 2>/dev/null > "$keep"
+LC_ALL=C sort -u -o "$keep" "$keep"
+# One find selects candidates (older than 2 hours, no .keep) atomically to avoid racing active judge.sh extractions.
+comm -23 <(find "$J" -mindepth 1 -maxdepth 1 -type d -mmin +120 ! -exec test -e '{}/.keep' ';' -printf '%f\n' \
+  2>/dev/null | LC_ALL=C sort) "$keep" \
+  | awk -v r="$J/" '{print r $0}' | xargs -r -n 200 mv -t "$A/" 2>/dev/null
+rm -f -- "$keep"
+
+find "$A" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while IFS= read -r d; do
+  [ -n "$d" ] && [ ! -e "$d/.slim" ] && [ ! -e "$d/.keep" ] || continue
+  find "$d" -mindepth 1 -maxdepth 1 ! -name judge.txt ! -name inputs.json ! -name inputs-after.json \
+    ! -name units.txt ! -name build.log ! -name added.tsv -exec rm -rf -- '{}' + 2>/dev/null
+  : > "$d/.slim"
+done
+
+[ -d "$C" ] && find "$C" -maxdepth 1 -type f -atime +7 -mmin +1440 -delete 2>/dev/null
+exit 0

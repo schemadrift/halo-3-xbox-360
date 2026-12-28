@@ -1,0 +1,15 @@
+kind	item	reason	removal
+rich-header	DOS stub, Rich header, e_lfanew	retail's Rich header lists retail's objects per tool (16 entries); the stub link's lists its few objects (5-6), so its length and e_lfanew differ	final link: retail's object set, each object from its real compiler
+pe-field	FileHeader.NumberOfSections	retail has 12 sections; the stub link has no .reloc, and no .XBLD without units' own data	final link
+pe-field	FileHeader.Characteristics&0x1	IMAGE_FILE_RELOCS_STRIPPED only: the stub link is fixed, without relocations	final link
+pe-field	Optional.SizeOfInitializedData	follows .reloc (absent) and .XBLD's size	final link
+pe-field	Optional.SizeOfImage	follows .reloc (absent) and .XBLD's size	final link
+pe-field	Optional.CheckSum	retail's linker stamped a checksum of its whole file; the stub link writes 0	final link
+pe-field	DataDirectory[5 BaseReloc].VirtualAddress	no .reloc section in the stub link	final link
+pe-field	DataDirectory[5 BaseReloc].Size	no .reloc section in the stub link	final link
+pe-field	DataDirectory[7 Architecture].VirtualAddress	retail's import thunks (.xidata, 0x1220 bytes at .text's end) are retail bytes in the stub link, not made by the linker	final link: the import thunks linked from the XDK import libraries
+pe-field	DataDirectory[7 Architecture].Size	retail's import thunks (.xidata, 0x1220 bytes at .text's end) are retail bytes in the stub link, not made by the linker	final link: the import thunks linked from the XDK import libraries
+pe-field	Section[10 .XBLD].VirtualSize	units' own data is linked into .XBLD (retail's 0xd0 bytes there are the XDK libraries' records)	final link: units' data at retail's addresses, the XDK libraries' records
+pe-field	Section[10 .XBLD].SizeOfRawData	units' own data is linked into .XBLD (retail's 0xd0 bytes there are the XDK libraries' records)	final link: units' data at retail's addresses, the XDK libraries' records
+pe-field	Section[10 .XBLD]	a build without units' own data has no .XBLD (the XDK libraries' records are not linked)	final link: the XDK libraries' records
+pe-field	Section[11 .reloc]	no .reloc section in the stub link	final link

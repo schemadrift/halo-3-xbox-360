@@ -1,0 +1,13 @@
+# Proprietary toolchain, reference binaries, Wine prefix, and build/judge outputs
+/local
+/tmp/
+
+# Rust build artifacts and stray compiler outputs
+/tools/rust/*/target/
+*.obj
+*.cod
+*.asm
+*.i
+*.pdb
+*.ilk
+*.exp
